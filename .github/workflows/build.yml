@@ -61,7 +61,7 @@ jobs:
 
     steps:
       - name: Checkout 本仓库 (配置/脚本)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: 释放磁盘空间
         run: |
@@ -83,7 +83,7 @@ jobs:
             xmlto xxd xz-utils zlib1g-dev
 
       - name: 拉取 Lean 源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ${{ env.LEDE_REPO }}
           ref: ${{ inputs.lede_ref || 'master' }}
@@ -97,7 +97,7 @@ jobs:
       # ccache 已经能让绝大部分重复编译直接命中。
       - name: 恢复缓存 (dl + ccache)
         id: cache-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: |
             openwrt/dl
@@ -149,7 +149,7 @@ jobs:
       # 即使编译失败也保存缓存, 下次接着用 (一体式 actions/cache 在 job 被取消时会丢缓存)
       - name: 保存缓存 (dl + ccache)
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: |
             openwrt/dl
@@ -180,7 +180,7 @@ jobs:
           fi
 
       - name: 上传 Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: firmware-${{ matrix.id }}-${{ github.run_number }}
           path: firmware/${{ matrix.id }}
@@ -190,11 +190,13 @@ jobs:
   release:
     name: 发布到 Release
     needs: build
+    # 编译成功就发布 Release, 这样每次都有可直接下载的外链;
+    # 单台运行时 tag 带设备后缀, 不会覆盖两台一起发的 Release
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: 下载两台设备的固件
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: firmware-*
           path: firmware
@@ -203,7 +205,11 @@ jobs:
       - name: 生成 Release 说明
         id: meta
         run: |
-          echo "tag=build-$(TZ=Asia/Shanghai date +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          tag="build-$(TZ=Asia/Shanghai date +%Y%m%d)"
+          case "${{ inputs.device }}" in
+            x86_64|mi4a-100m) tag="$tag-${{ inputs.device }}" ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           {
             echo "Lean (coolsnowwolf/lede) 自动编译固件"
             echo
@@ -215,10 +221,20 @@ jobs:
           find firmware -type f | sort
 
       - name: 创建/更新 Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Lean 固件 ${{ steps.meta.outputs.tag }}
           body_path: release-notes.md
           files: firmware/**/*
           fail_on_unmatched_files: true
+
+      - name: 输出下载外链
+        run: |
+          url="https://github.com/${{ github.repository }}/releases/tag/${{ steps.meta.outputs.tag }}"
+          echo "固件下载地址: $url"
+          {
+            echo "## 固件下载"
+            echo
+            echo "[$url]($url)"
+          } >> "$GITHUB_STEP_SUMMARY"
