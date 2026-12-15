@@ -142,7 +142,7 @@ jobs:
         working-directory: openwrt
         run: |
           echo "开始编译: $(date '+%F %T %Z'), 线程数 $(nproc)"
-          make -j"$(nproc)" || make -j1 V=s
+          GOMAXPROCS=2 GOFLAGS=-p=2 make -j"$(nproc)" || make -j1 V=s
           CCACHE_DIR="$PWD/.ccache" ccache --show-stats || true
           df -h
 
