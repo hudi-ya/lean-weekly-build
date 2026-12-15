@@ -63,11 +63,18 @@ jobs:
       - name: Checkout 本仓库 (配置/脚本)
         uses: actions/checkout@v5
 
-      - name: 释放磁盘空间
+      - name: 释放磁盘空间并确保 swap (借鉴 yasuis/op, ngbaozi/openwrtBuild)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
-          df -h
+          # Go 核心 (xray/sing-box) 链接期内存峰值高, 保证至少 4GB swap 兜底防 OOM
+          if [ "$(free -m | awk '/^Swap:/{print $2}')" -lt 4096 ]; then
+            sudo fallocate -l 4G /swapfile-extra || sudo dd if=/dev/zero of=/swapfile-extra bs=1M count=4096
+            sudo chmod 600 /swapfile-extra
+            sudo mkswap /swapfile-extra
+            sudo swapon /swapfile-extra
+          fi
+          free -h; df -h
 
       - name: 安装编译依赖 (Lean 官方 README 清单, Ubuntu 22/24)
         run: |
@@ -93,15 +100,17 @@ jobs:
       # ---- 缓存: dl (源码包) + .ccache (编译缓存) ----
       # key 每次运行都唯一 (含 run_id) 以便保存最新缓存, restore-keys 按前缀恢复最近一代;
       # 配置/脚本变了 hash 就变, 自动换新缓存线, 不会串味。
-      # 不缓存 staging_dir/build_dir: 上游每周更新, 缓存工具链目录容易因残留文件编译报错,
-      # ccache 已经能让绝大部分重复编译直接命中。
-      - name: 恢复缓存 (dl + ccache)
+      # 另缓存 staging_dir/host* 与 tool* (host 工具链, 借鉴 ngbaozi): 每周不用重编
+      # host 工具, 省时且降低超时风险; key 含配置 hash, 配置大变自动换缓存线。
+      - name: 恢复缓存 (dl + ccache + host 工具链)
         id: cache-restore
         uses: actions/cache/restore@v5
         with:
           path: |
             openwrt/dl
             openwrt/.ccache
+            openwrt/staging_dir/host*
+            openwrt/staging_dir/tool*
           key: lede-${{ matrix.id }}-${{ hashFiles(matrix.config, 'scripts/*.sh') }}-${{ github.run_id }}
           restore-keys: |
             lede-${{ matrix.id }}-${{ hashFiles(matrix.config, 'scripts/*.sh') }}-
@@ -135,25 +144,30 @@ jobs:
       - name: 下载源码包 (dl)
         working-directory: openwrt
         run: |
-          make download -j8
+          make download -j16 || make download -j1 V=s
           find dl -size -1024c -exec rm -f {} +
 
       - name: 编译固件
         working-directory: openwrt
         run: |
-          echo "开始编译: $(date '+%F %T %Z'), 线程数 $(nproc)"
-          GOMAXPROCS=2 GOFLAGS=-p=2 make -j"$(nproc)" || make -j1 V=s
+          echo "开始编译: $(date '+%F %T %Z'), runner 线程数 $(nproc)"
+          # 并行封顶 -j4 (借鉴 ngbaozi): xray/sing-box 等 Go 程序链接期内存峰值高,
+          # 全并行 -j$(nproc) 是此前 xray-core/mihomo failed to build 的最可能死因;
+          # 他们三家都不设 GOMAXPROCS, 靠封顶并行 + swap 扛过去。
+          make -j4 V=sc
           CCACHE_DIR="$PWD/.ccache" ccache --show-stats || true
           df -h
 
       # 即使编译失败也保存缓存, 下次接着用 (一体式 actions/cache 在 job 被取消时会丢缓存)
-      - name: 保存缓存 (dl + ccache)
+      - name: 保存缓存 (dl + ccache + host 工具链)
         if: always()
         uses: actions/cache/save@v5
         with:
           path: |
             openwrt/dl
             openwrt/.ccache
+            openwrt/staging_dir/host*
+            openwrt/staging_dir/tool*
           key: ${{ steps.cache-restore.outputs.cache-primary-key }}
 
       - name: 整理固件产物
