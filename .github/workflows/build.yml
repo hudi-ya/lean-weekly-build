@@ -170,12 +170,17 @@ jobs:
         id: organize
         run: |
           mkdir -p "firmware/${{ matrix.id }}"
-          # 只收固件镜像与校验/配置信息, 不收 packages 目录
+          # 只收固件镜像与校验/配置信息, 不收 packages 目录。
+          # 文件名统一加设备前缀: 两台都有 config.buildinfo/feeds.buildinfo/
+          # sha256sums, 不改名的话 Release 上传时同名资产冲突
+          # (2026-12-21 实测 Asset name collision: config.buildinfo)。
           find openwrt/bin/targets -type f \
             \( -name '*.bin' -o -name '*.img.gz' -o -name '*.vmdk' \
                -o -name '*.manifest' -o -name 'config.buildinfo' \
                -o -name 'feeds.buildinfo' -o -name 'sha256sums' \) \
-            -exec cp -v {} "firmware/${{ matrix.id }}/" \;
+            -print0 | while IFS= read -r -d '' f; do
+              cp -v "$f" "firmware/${{ matrix.id }}/${{ matrix.id }}-$(basename "$f")"
+            done
           ls -lh "firmware/${{ matrix.id }}"
 
       - name: 校验小米4A固件体积 (Breed 分区上限 16064 KiB)
