@@ -97,24 +97,22 @@ jobs:
           path: openwrt
           fetch-depth: 1
 
-      # ---- 缓存: dl (源码包) + .ccache (编译缓存) ----
-      # key 每次运行都唯一 (含 run_id) 以便保存最新缓存, restore-keys 按前缀恢复最近一代;
-      # 配置/脚本变了 hash 就变, 自动换新缓存线, 不会串味。
-      # 另缓存 staging_dir/host* 与 tool* (host 工具链, 借鉴 ngbaozi): 每周不用重编
-      # host 工具, 省时且降低超时风险; key 含配置 hash, 配置大变自动换缓存线。
-      - name: 恢复缓存 (dl + ccache + host 工具链)
+      # ---- 缓存: 只缓存 dl (源码包) + .ccache (编译缓存) ----
+      # 2026-12-21 两台都在 toolchain/binutils 链接 as-new 时报 undefined
+      # reference to __memset_chk / __isoc23_strtoul: 恢复的 staging_dir/host*
+      # 与 tool* 是上一轮 host 工具链, 与本轮源码/runner libc 不一致, 毒化了
+      # 工具链阶段。故不再缓存 staging_dir, 且 key 换 lede2 命名空间, 旧缓存
+      # (含 staging) 不会被 restore-keys 捞回。代价: 本轮 dl/ccache 从零开始。
+      - name: 恢复缓存 (dl + ccache)
         id: cache-restore
         uses: actions/cache/restore@v5
         with:
           path: |
             openwrt/dl
             openwrt/.ccache
-            openwrt/staging_dir/host*
-            openwrt/staging_dir/tool*
-          key: lede-${{ matrix.id }}-${{ hashFiles(matrix.config, 'scripts/*.sh') }}-${{ github.run_id }}
+          key: lede2-${{ matrix.id }}-${{ hashFiles(matrix.config, 'scripts/*.sh') }}-${{ github.run_id }}
           restore-keys: |
-            lede-${{ matrix.id }}-${{ hashFiles(matrix.config, 'scripts/*.sh') }}-
-            lede-${{ matrix.id }}-
+            lede2-${{ matrix.id }}-${{ hashFiles(matrix.config, 'scripts/*.sh') }}-
 
       - name: 更新并安装 feeds
         working-directory: openwrt
@@ -159,15 +157,13 @@ jobs:
           df -h
 
       # 即使编译失败也保存缓存, 下次接着用 (一体式 actions/cache 在 job 被取消时会丢缓存)
-      - name: 保存缓存 (dl + ccache + host 工具链)
+      - name: 保存缓存 (dl + ccache)
         if: always()
         uses: actions/cache/save@v5
         with:
           path: |
             openwrt/dl
             openwrt/.ccache
-            openwrt/staging_dir/host*
-            openwrt/staging_dir/tool*
           key: ${{ steps.cache-restore.outputs.cache-primary-key }}
 
       - name: 整理固件产物
