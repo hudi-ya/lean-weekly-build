@@ -52,7 +52,11 @@ jobs:
   build:
     name: Build ${{ matrix.id }}
     needs: prepare
-    runs-on: ubuntu-24.04
+    # 2026-12-21: ubuntu-24.04 上 tools/toolchain 阶段链接报
+    # __memset_chk/__isoc23_strtoul 未定义 (glibc fortify/isoc23 符号),
+    # 去掉 staging 缓存后仍挂; yasuis/op 每日成功用的是 ubuntu-22.04,
+    # Lean README 也支持 22/24, 故编译 job 切 22.04。
+    runs-on: ubuntu-22.04
     timeout-minutes: 355
     strategy:
       fail-fast: false
@@ -152,7 +156,19 @@ jobs:
           # 并行封顶 -j4 (借鉴 ngbaozi): xray/sing-box 等 Go 程序链接期内存峰值高,
           # 全并行 -j$(nproc) 是此前 xray-core/mihomo failed to build 的最可能死因;
           # 他们三家都不设 GOMAXPROCS, 靠封顶并行 + swap 扛过去。
-          make -j4 V=sc
+          # 日志落盘, 失败时把 ERROR 上下文写进 Summary, 不用下载整份日志找死因
+          set -o pipefail
+          if ! make -j4 V=sc 2>&1 | tee /tmp/build.log; then
+            tail -n 50 /tmp/build.log
+            {
+              echo "## 编译失败: ${{ matrix.id }}"
+              echo '```'
+              grep -B 30 -A 2 'ERROR:' /tmp/build.log | tail -n 120 || tail -n 120 /tmp/build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          tail -n 20 /tmp/build.log
           CCACHE_DIR="$PWD/.ccache" ccache --show-stats || true
           df -h
 
@@ -170,17 +186,21 @@ jobs:
         id: organize
         run: |
           mkdir -p "firmware/${{ matrix.id }}"
-          # 只收固件镜像与校验/配置信息, 不收 packages 目录。
-          # 文件名统一加设备前缀: 两台都有 config.buildinfo/feeds.buildinfo/
-          # sha256sums, 不改名的话 Release 上传时同名资产冲突
+          # 只收固件镜像与配置信息, 不收 packages 目录。
+          # 文件名统一加设备前缀: 两台都有 config.buildinfo/feeds.buildinfo,
+          # 不改名的话 Release 上传时同名资产冲突
           # (2026-12-21 实测 Asset name collision: config.buildinfo)。
+          # 原 sha256sums 不直接拷: 它记录的是改名前的文件名, 改名后
+          # sha256sum -c 会报找不到文件; 下面按新文件名重新生成。
           find openwrt/bin/targets -type f \
             \( -name '*.bin' -o -name '*.img.gz' -o -name '*.vmdk' \
                -o -name '*.manifest' -o -name 'config.buildinfo' \
-               -o -name 'feeds.buildinfo' -o -name 'sha256sums' \) \
+               -o -name 'feeds.buildinfo' \) \
             -print0 | while IFS= read -r -d '' f; do
               cp -v "$f" "firmware/${{ matrix.id }}/${{ matrix.id }}-$(basename "$f")"
             done
+          (cd "firmware/${{ matrix.id }}" && sha256sum -- * > "../${{ matrix.id }}-sha256sums" \
+            && mv "../${{ matrix.id }}-sha256sums" .)
           ls -lh "firmware/${{ matrix.id }}"
 
       - name: 校验小米4A固件体积 (Breed 分区上限 16064 KiB)
@@ -243,6 +263,8 @@ jobs:
           body_path: release-notes.md
           files: firmware/**/*
           fail_on_unmatched_files: true
+          # 同一天重跑时覆盖同名资产, 不留旧版残留
+          overwrite_files: true
 
       - name: 输出下载外链
         run: |
